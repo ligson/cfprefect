@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/cloudflare_service.dart';
@@ -34,11 +33,57 @@ class _HomeScreenState extends State<HomeScreen> {
   // 进度相关
   int _progressCurrent = 0;
   int _progressTotal = 0;
-  String _progressIP = '';
   List<String> _scanLog = [];
   DateTime? _startTime;
   String _estimatedTimeRemaining = '';
   bool _isCancelled = false;
+
+  bool _checking = false;
+  Future<void> _checkRoutes({bool automatic = false}) async {
+    if (_checking || !mounted) return;
+    if (_deviceToken.trim().isEmpty) {
+      if (!automatic) _showSettingsDialog();
+      return;
+    }
+    setState(() => _checking = true);
+    List<String> lines;
+    try {
+      lines = await NetworkCenterService(
+        baseUrl: _networkCenterUrl,
+        deviceToken: _deviceToken.trim(),
+      ).checkRoutes();
+    } catch (_) {
+      lines = ['无法获取检测配置，请检查网络、服务端版本和设备分享令牌'];
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+    if (!mounted) return;
+    if (automatic) {
+      setState(() => _statusMessage += '\n${lines.join('\n')}');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(lines.join('\n')),
+          duration: const Duration(seconds: 6),
+        ),
+      );
+    } else {
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('本机线路实测'),
+          content: SingleChildScrollView(
+            child: SelectableText(lines.join('\n\n')),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      );
+    }
+  }
 
   void _startOptimization() async {
     setState(() {
@@ -48,7 +93,6 @@ class _HomeScreenState extends State<HomeScreen> {
       _ipList = [];
       _progressCurrent = 0;
       _progressTotal = 0;
-      _progressIP = '';
       _scanLog = [];
       _startTime = null;
       _estimatedTimeRemaining = '';
@@ -132,7 +176,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
             setState(() {
               _progressCurrent = completed;
-              _progressIP = currentIP;
               _statusMessage = '扫描中... $completed/$total';
               _estimatedTimeRemaining = estimatedTime;
             });
@@ -163,7 +206,6 @@ class _HomeScreenState extends State<HomeScreen> {
           _ipList = results;
           _statusMessage =
               '扫描完成！找到 ${results.length} 个可用 IP\n耗时: ${totalMin > 0 ? '$totalMin 分 ' : ''}$totalSec 秒';
-          _isLoading = false;
           _estimatedTimeRemaining = '';
         });
         if (results.isNotEmpty && _deviceToken.trim().isNotEmpty) {
@@ -172,12 +214,15 @@ class _HomeScreenState extends State<HomeScreen> {
               baseUrl: _networkCenterUrl,
               deviceToken: _deviceToken.trim(),
             ).uploadCandidates(candidates: results);
-            if (mounted)
+            if (mounted) {
               setState(() => _statusMessage += '\n已自动上传 $count 个候选 IP');
+            }
           } catch (error) {
             if (mounted) setState(() => _statusMessage += '\n上传服务端失败：$error');
           }
         }
+        if (mounted && !_isCancelled) await _checkRoutes(automatic: true);
+        if (mounted) setState(() => _isLoading = false);
       }
     } catch (e) {
       debugPrint('IP 获取错误: $e');
@@ -539,8 +584,18 @@ class _HomeScreenState extends State<HomeScreen> {
         centerTitle: true,
         actions: [
           IconButton(
+            tooltip: '本机线路实测并上报',
+            icon: _checking
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.network_check),
+            onPressed: _checking || _isLoading ? null : () => _checkRoutes(),
+          ),
+          IconButton(
             icon: const Icon(Icons.settings),
-            onPressed: _isLoading ? null : _showSettingsDialog,
+            onPressed: _isLoading || _checking ? null : _showSettingsDialog,
             tooltip: '扫描设置',
           ),
         ],
@@ -775,7 +830,7 @@ class _HomeScreenState extends State<HomeScreen> {
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton.icon(
-                  onPressed: _startOptimization,
+                  onPressed: _checking ? null : _startOptimization,
                   icon: const Icon(Icons.search),
                   label: const Text('优选 IP'),
                 ),
